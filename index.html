@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Precipitation &amp; Temperature Tracker</title>
+<style>
+  :root {
+    --actual: #2563eb;
+    --normal: #94a3b8;
+    --wet: #2563eb;
+    --dry: #b45309;
+    --bg: #f8fafc;
+    --card-bg: #ffffff;
+    --border: #e2e8f0;
+    --text: #1e293b;
+    --muted: #64748b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header {
+    max-width: 1100px;
+    margin: 0 auto 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  #subtitle { margin: 0; color: var(--muted); font-size: 0.95rem; }
+  #refreshBtn {
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    padding: 8px 16px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    color: var(--text);
+  }
+  #refreshBtn:hover { background: #f1f5f9; }
+  #cards {
+    max-width: 1100px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .card h2 { margin: 0 0 2px; font-size: 1.15rem; }
+  .card .coords { margin: 0 0 16px; color: var(--muted); font-size: 0.8rem; }
+  .period { padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
+  .period:first-of-type { padding-top: 0; margin-top: 0; border-top: none; }
+  .period h4 {
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text);
+    margin: 0 0 10px;
+  }
+  .period .sublabel { font-size: 0.78rem; color: var(--muted); margin: -8px 0 10px; }
+  .bar-row { display: grid; grid-template-columns: 92px 1fr 64px; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .bar-label { font-size: 0.85rem; color: var(--muted); }
+  .bar-track { background: #eef2f7; border-radius: 6px; height: 14px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 6px; }
+  .bar-fill.actual { background: var(--actual); }
+  .bar-fill.normal { background: var(--normal); }
+  .bar-value { font-size: 0.85rem; text-align: right; font-variant-numeric: tabular-nums; }
+  .pct { margin: 4px 0 10px; font-size: 0.9rem; font-weight: 600; }
+  .pct.wet { color: var(--wet); }
+  .pct.dry { color: var(--dry); }
+  table.temps { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  table.temps th, table.temps td { text-align: right; padding: 3px 0; }
+  table.temps th:first-child, table.temps td:first-child { text-align: left; color: var(--muted); font-weight: normal; }
+  table.temps th { color: var(--muted); font-weight: 500; font-size: 0.75rem; }
+  .card.loading, .card.error { color: var(--muted); font-size: 0.9rem; }
+  .card.error { color: var(--dry); }
+  .note { color: var(--muted); font-size: 0.85rem; margin: 0; }
+  footer {
+    max-width: 1100px;
+    margin: 24px auto 0;
+    color: var(--muted);
+    font-size: 0.78rem;
+    line-height: 1.5;
+  }
+  footer a { color: inherit; }
+  footer .sources-heading {
+    margin: 0 0 6px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 0.72rem;
+    color: var(--text);
+  }
+  footer .sources-list { margin: 0 0 10px; padding-left: 18px; }
+  footer .sources-list li { margin-bottom: 4px; }
+  footer .note { margin: 0; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div>
+      <h1>Precipitation &amp; Temperature Tracker</h1>
+      <p id="subtitle">Loading…</p>
+    </div>
+    <button id="refreshBtn">Refresh</button>
+  </header>
+  <div id="cards"></div>
+  <footer>
+    <p class="sources-heading">Data sources</p>
+    <ul class="sources-list">
+      <li><strong>Current &amp; recent conditions</strong> (month-to-date, last month, season-to-date): <a href="https://open-meteo.com/en/docs/historical-forecast-api" target="_blank" rel="noopener">Open-Meteo Historical Forecast API</a>, a blended archive of national weather-model forecasts (e.g. NOAA GFS/HRRR, ECMWF) &mdash; not raw station observations.</li>
+      <li><strong>Historical baseline</strong> (1991&ndash;2020 average, the WMO climate normals period): <a href="https://open-meteo.com/en/docs/historical-weather-api" target="_blank" rel="noopener">Open-Meteo Historical Weather API</a>, based on ERA5/ERA5-Land reanalysis (ECMWF/Copernicus Climate Change Service).</li>
+      <li><strong>Location names</strong>: reverse geocoding via <a href="https://www.bigdatacloud.com" target="_blank" rel="noopener">BigDataCloud</a>.</li>
+    </ul>
+    <p class="note">Reload the page any time for current numbers &mdash; the historical baseline is cached in this browser after the first load, so it won&rsquo;t re-download every visit.</p>
+  </footer>
+</div>
+
+<script>
+// ---- Locations to track ----
+// Add more locations by adding objects to this array: { label: null, lat: 00.0000, lon: -00.0000 }
+// (label is filled in automatically via reverse geocoding; set it yourself to skip that lookup)
+const LOCATIONS = [
+  { label: null, lat: 43.277357, lon: -75.124231 },
+  { label: null, lat: 42.54448930196428, lon: -75.5362117003631 }
+];
+
+const BASELINE_START = 1991;
+const BASELINE_END = 2020;
+const SEASON_START_MONTH = 4; // April — change this to shift what "season-to-date" means
+
+async function fetchJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+function ymd(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+function parseYMD(s) {
+  const [y, m, d] = s.split('-').map(Number);
+  return { y, m, d, date: new Date(y, m - 1, d) };
+}
+function monthDay(m, d) { return m * 100 + d; }
+
+async function reverseGeocode(lat, lon) {
+  const key = `precip_tracker_geo_${lat}_${lon}`;
+  const cached = localStorage.getItem(key);
+  if (cached) return JSON.parse(cached);
+  try {
+    const data = await fetchJSON(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`);
+    const label = [data.locality || data.city, data.principalSubdivision].filter(Boolean).join(', ') || `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+    localStorage.setItem(key, JSON.stringify(label));
+    return label;
+  } catch (e) {
+    return `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+  }
+}
+
+// 1991-2020 daily climate baseline (cached in this browser after first load — it never changes)
+async function getBaseline(lat, lon) {
+  const key = `precip_tracker_baseline_${lat}_${lon}_${BASELINE_START}_${BASELINE_END}`;
+  const cached = localStorage.getItem(key);
+  if (cached) return JSON.parse(cached);
+  const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
+    `&start_date=${BASELINE_START}-01-01&end_date=${BASELINE_END}-12-31` +
+    `&daily=precipitation_sum,temperature_2m_max,temperature_2m_min,temperature_2m_mean` +
+    `&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto`;
+  const data = await fetchJSON(url);
+  localStorage.setItem(key, JSON.stringify(data));
+  return data;
+}
+
+// Actual observed/near-real-time data for the current stretch (covers month-to-date,
+// last month, and season-to-date in one call)
+async function getCurrentRange(lat, lon, startDateStr, endDateStr) {
+  const url = `https://historical-forecast-api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+    `&daily=precipitation_sum,temperature_2m_max,temperature_2m_min,temperature_2m_mean` +
+    `&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto` +
+    `&start_date=${startDateStr}&end_date=${endDateStr}`;
+  return fetchJSON(url);
+}
+
+function statsForIndices(dailyData, indices) {
+  const pick = (arr) => indices.map(i => arr[i]).filter(v => v != null);
+  const precip = pick(dailyData.precipitation_sum);
+  const tmax = pick(dailyData.temperature_2m_max);
+  const tmin = pick(dailyData.temperature_2m_min);
+  const tmean = pick(dailyData.temperature_2m_mean);
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  const avg = a => a.length ? sum(a) / a.length : null;
+  return {
+    sumPrecip: precip.length ? sum(precip) : 0,
+    avgHigh: avg(tmax),
+    avgLow: avg(tmin),
+    avgMean: avg(tmean)
+  };
+}
+
+function currentStatsForDateRange(currentData, fromDate, toDate) {
+  const idx = [];
+  currentData.daily.time.forEach((t, i) => {
+    const p = parseYMD(t);
+    if (p.date >= fromDate && p.date <= toDate) idx.push(i);
+  });
+  return statsForIndices(currentData.daily, idx);
+}
+
+function currentStatsForMonth(currentData, year, month) {
+  const idx = [];
+  currentData.daily.time.forEach((t, i) => {
+    const p = parseYMD(t);
+    if (p.y === year && p.m === month) idx.push(i);
+  });
+  return statsForIndices(currentData.daily, idx);
+}
+
+// Baseline (1991-2020) stats for a given month-day range within each year, e.g. Apr 1 - Jul 10
+function baselineStatsForRange(baselineData, startMD, endMD) {
+  const times = baselineData.daily.time;
+  const precip = baselineData.daily.precipitation_sum;
+  const tmax = baselineData.daily.temperature_2m_max;
+  const tmin = baselineData.daily.temperature_2m_min;
+  const tmean = baselineData.daily.temperature_2m_mean;
+
+  const yearSums = {};
+  const tmaxVals = [], tminVals = [], tmeanVals = [];
+
+  for (let i = 0; i < times.length; i++) {
+    const p = parseYMD(times[i]);
+    const md = monthDay(p.m, p.d);
+    if (md >= startMD && md <= endMD) {
+      if (!(p.y in yearSums)) yearSums[p.y] = 0;
+      if (precip[i] != null) yearSums[p.y] += precip[i];
+      if (tmax[i] != null) tmaxVals.push(tmax[i]);
+      if (tmin[i] != null) tminVals.push(tmin[i]);
+      if (tmean[i] != null) tmeanVals.push(tmean[i]);
+    }
+  }
+  const years = Object.keys(yearSums);
+  const avg = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
+  const avgPrecip = years.length ? years.reduce((s, y) => s + yearSums[y], 0) / years.length : null;
+
+  return {
+    avgPrecip,
+    avgHigh: avg(tmaxVals),
+    avgLow: avg(tminVals),
+    avgMean: avg(tmeanVals),
+    yearsUsed: years.length
+  };
+}
+
+function fmtT(v) { return (v == null) ? '—' : `${Math.round(v)}°F`; }
+function fmtP(v) { return (v == null) ? '—' : `${v.toFixed(2)}"`; }
+
+function barRow(labelText, value, max, colorClass) {
+  const safeValue = value == null ? 0 : value;
+  const pct = max > 0 ? Math.min(100, (safeValue / max) * 100) : 0;
+  return `<div class="bar-row">
+    <span class="bar-label">${labelText}</span>
+    <div class="bar-track"><div class="bar-fill ${colorClass}" style="width:${pct}%"></div></div>
+    <span class="bar-value">${fmtP(value)}</span>
+  </div>`;
+}
+
+function renderPeriodBlock(title, sublabel, current, baseline) {
+  const maxBar = Math.max(current.sumPrecip || 0, baseline.avgPrecip || 0, 0.01);
+  const pct = (baseline.avgPrecip && baseline.avgPrecip > 0) ? (current.sumPrecip / baseline.avgPrecip) * 100 : null;
+  const pctClass = pct == null ? '' : (pct >= 100 ? 'wet' : 'dry');
+  const pctText = pct == null ? '' : `<p class="pct ${pctClass}">${pct.toFixed(0)}% of normal</p>`;
+
+  return `
+  <div class="period">
+    <h4>${title}</h4>
+    <p class="sublabel">${sublabel}</p>
+    ${barRow('Actual', current.sumPrecip, maxBar, 'actual')}
+    ${barRow(`${BASELINE_START}–${BASELINE_END} avg`, baseline.avgPrecip, maxBar, 'normal')}
+    ${pctText}
+    <table class="temps">
+      <tr><th></th><th>Actual</th><th>Normal</th></tr>
+      <tr><td>High</td><td>${fmtT(current.avgHigh)}</td><td>${fmtT(baseline.avgHigh)}</td></tr>
+      <tr><td>Low</td><td>${fmtT(current.avgLow)}</td><td>${fmtT(baseline.avgLow)}</td></tr>
+      <tr><td>Mean</td><td>${fmtT(current.avgMean)}</td><td>${fmtT(baseline.avgMean)}</td></tr>
+    </table>
+  </div>`;
+}
+
+function renderCard(loc, blocks) {
+  return `
+  <div class="card">
+    <h2>${loc.label}</h2>
+    <p class="coords">${loc.lat.toFixed(4)}, ${loc.lon.toFixed(4)}</p>
+    ${blocks.join('')}
+  </div>`;
+}
+
+async function init() {
+  const today = new Date(); // local "now"
+  today.setHours(0, 0, 0, 0);
+  const year = today.getFullYear();
+  const month = today.getMonth() + 1;
+  const day = today.getDate();
+  const monthName = today.toLocaleString('en-US', { month: 'long' });
+
+  const lastMonthFirst = new Date(year, month - 2, 1); // handles Jan -> prior Dec automatically
+  const lastMonthName = lastMonthFirst.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const lastMonthNum = lastMonthFirst.getMonth() + 1;
+  const lastMonthYear = lastMonthFirst.getFullYear();
+
+  const seasonStart = new Date(year, SEASON_START_MONTH - 1, 1);
+  const seasonActive = today >= seasonStart;
+  const seasonStartLabel = seasonStart.toLocaleString('en-US', { month: 'short', day: 'numeric' });
+  const todayLabel = today.toLocaleString('en-US', { month: 'short', day: 'numeric' });
+
+  document.getElementById('subtitle').textContent =
+    `Compared against the ${BASELINE_START}–${BASELINE_END} historical average · updated ${new Date().toLocaleString()}`;
+
+  // Fetch range needs to cover both last month and (if active) the season start
+  const fetchCandidates = [lastMonthFirst];
+  if (seasonActive) fetchCandidates.push(seasonStart);
+  const fetchStart = new Date(Math.min(...fetchCandidates.map(d => d.getTime())));
+
+  const cardsEl = document.getElementById('cards');
+  cardsEl.innerHTML = LOCATIONS.map(() => `<div class="card loading">Loading…</div>`).join('');
+
+  await Promise.all(LOCATIONS.map(async (loc, idx) => {
+    try {
+      const [label, baselineData, currentData] = await Promise.all([
+        loc.label ? Promise.resolve(loc.label) : reverseGeocode(loc.lat, loc.lon),
+        getBaseline(loc.lat, loc.lon),
+        getCurrentRange(loc.lat, loc.lon, ymd(fetchStart), ymd(today))
+      ]);
+      loc.label = label;
+
+      const blocks = [];
+
+      // Month-to-date
+      blocks.push(renderPeriodBlock(
+        'Month-to-date',
+        `${monthName} 1–${day}`,
+        currentStatsForDateRange(currentData, new Date(year, month - 1, 1), today),
+        baselineStatsForRange(baselineData, monthDay(month, 1), monthDay(month, day))
+      ));
+
+      // Last month (full)
+      blocks.push(renderPeriodBlock(
+        'Last month',
+        lastMonthName,
+        currentStatsForMonth(currentData, lastMonthYear, lastMonthNum),
+        baselineStatsForRange(baselineData, monthDay(lastMonthNum, 1), monthDay(lastMonthNum, 31))
+      ));
+
+      // Season-to-date
+      if (seasonActive) {
+        blocks.push(renderPeriodBlock(
+          'Season-to-date',
+          `${seasonStartLabel} – ${todayLabel}`,
+          currentStatsForDateRange(currentData, seasonStart, today),
+          baselineStatsForRange(baselineData, monthDay(SEASON_START_MONTH, 1), monthDay(month, day))
+        ));
+      } else {
+        blocks.push(`<div class="period"><h4>Season-to-date</h4><p class="note">Season tracking starts ${seasonStartLabel}.</p></div>`);
+      }
+
+      cardsEl.children[idx].outerHTML = renderCard(loc, blocks);
+    } catch (e) {
+      cardsEl.children[idx].outerHTML = `<div class="card error"><h2>${loc.lat.toFixed(4)}, ${loc.lon.toFixed(4)}</h2><p>Could not load data: ${e.message}</p></div>`;
+    }
+  }));
+}
+
+document.getElementById('refreshBtn').addEventListener('click', () => location.reload());
+
+init();
+</script>
+</body>
+</html>
