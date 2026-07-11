@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -71,6 +72,15 @@
     margin: 0 0 10px;
   }
   .period .sublabel { font-size: 0.78rem; color: var(--muted); margin: -8px 0 10px; }
+  .period .subhead {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+    margin: 14px 0 8px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+  }
   .bar-row { display: grid; grid-template-columns: 92px 1fr 64px; align-items: center; gap: 10px; margin-bottom: 8px; }
   .bar-label { font-size: 0.85rem; color: var(--muted); }
   .bar-track { background: #eef2f7; border-radius: 6px; height: 14px; overflow: hidden; }
@@ -125,6 +135,7 @@
       <li><strong>Current &amp; recent conditions</strong> (month-to-date, last month, season-to-date): <a href="https://open-meteo.com/en/docs/historical-forecast-api" target="_blank" rel="noopener">Open-Meteo Historical Forecast API</a>, a blended archive of national weather-model forecasts (e.g. NOAA GFS/HRRR, ECMWF) &mdash; not raw station observations.</li>
       <li><strong>Historical baseline</strong> (1991&ndash;2020 average, the WMO climate normals period): <a href="https://open-meteo.com/en/docs/historical-weather-api" target="_blank" rel="noopener">Open-Meteo Historical Weather API</a>, based on ERA5/ERA5-Land reanalysis (ECMWF/Copernicus Climate Change Service).</li>
       <li><strong>Location names</strong>: reverse geocoding via <a href="https://www.bigdatacloud.com" target="_blank" rel="noopener">BigDataCloud</a>.</li>
+      <li><strong>Growing degree days</strong> (shown under season-to-date): calculated from the temperature data above using the Modified GDD method &mdash; base 50&deg;F, daily high capped at 86&deg;F, daily low floored at 50&deg;F &mdash; accumulated from the season start date.</li>
     </ul>
     <p class="note">Reload the page any time for current numbers &mdash; the historical baseline is cached in this browser after the first load, so it won&rsquo;t re-download every visit.</p>
   </footer>
@@ -145,6 +156,12 @@ const LOCATIONS = [
 const BASELINE_START = 1991;
 const BASELINE_END = 2020;
 const SEASON_START_MONTH = 4; // April — change this to shift what "season-to-date" means
+
+// Growing degree days: Modified GDD (base 50°F, corn convention) accumulated from the
+// season start date above. Daily high is capped at GDD_CAP_HIGH and daily low is floored
+// at GDD_BASE before averaging, per the standard Modified GDD method.
+const GDD_BASE = 50;
+const GDD_CAP_HIGH = 86;
 
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
@@ -169,6 +186,16 @@ function parseYMD(s) {
   return { y, m, d, date: new Date(y, m - 1, d) };
 }
 function monthDay(m, d) { return m * 100 + d; }
+
+// Modified GDD for one day: ((min(high, cap) + max(low, base)) / 2) - base, floored at 0.
+function dailyGDD(tmax, tmin, base, capHigh) {
+  if (tmax == null || tmin == null) return null;
+  const hi = Math.min(tmax, capHigh);
+  const lo = Math.max(tmin, base);
+  const effHi = Math.max(hi, lo);
+  const g = ((effHi + lo) / 2) - base;
+  return g > 0 ? g : 0;
+}
 
 async function reverseGeocode(lat, lon) {
   const key = `precip_tracker_geo_${lat}_${lon}`;
@@ -216,11 +243,19 @@ function statsForIndices(dailyData, indices) {
   const tmean = pick(dailyData.temperature_2m_mean);
   const sum = a => a.reduce((x, y) => x + y, 0);
   const avg = a => a.length ? sum(a) / a.length : null;
+
+  let gddSum = 0;
+  indices.forEach(i => {
+    const g = dailyGDD(dailyData.temperature_2m_max[i], dailyData.temperature_2m_min[i], GDD_BASE, GDD_CAP_HIGH);
+    if (g != null) gddSum += g;
+  });
+
   return {
     sumPrecip: precip.length ? sum(precip) : 0,
     avgHigh: avg(tmax),
     avgLow: avg(tmin),
-    avgMean: avg(tmean)
+    avgMean: avg(tmean),
+    gddSum
   };
 }
 
@@ -251,14 +286,17 @@ function baselineStatsForRange(baselineData, startMD, endMD) {
   const tmean = baselineData.daily.temperature_2m_mean;
 
   const yearSums = {};
+  const gddYearSums = {};
   const tmaxVals = [], tminVals = [], tmeanVals = [];
 
   for (let i = 0; i < times.length; i++) {
     const p = parseYMD(times[i]);
     const md = monthDay(p.m, p.d);
     if (md >= startMD && md <= endMD) {
-      if (!(p.y in yearSums)) yearSums[p.y] = 0;
+      if (!(p.y in yearSums)) { yearSums[p.y] = 0; gddYearSums[p.y] = 0; }
       if (precip[i] != null) yearSums[p.y] += precip[i];
+      const g = dailyGDD(tmax[i], tmin[i], GDD_BASE, GDD_CAP_HIGH);
+      if (g != null) gddYearSums[p.y] += g;
       if (tmax[i] != null) tmaxVals.push(tmax[i]);
       if (tmin[i] != null) tminVals.push(tmin[i]);
       if (tmean[i] != null) tmeanVals.push(tmean[i]);
@@ -267,9 +305,11 @@ function baselineStatsForRange(baselineData, startMD, endMD) {
   const years = Object.keys(yearSums);
   const avg = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
   const avgPrecip = years.length ? years.reduce((s, y) => s + yearSums[y], 0) / years.length : null;
+  const avgGDD = years.length ? years.reduce((s, y) => s + gddYearSums[y], 0) / years.length : null;
 
   return {
     avgPrecip,
+    avgGDD,
     avgHigh: avg(tmaxVals),
     avgLow: avg(tminVals),
     avgMean: avg(tmeanVals),
@@ -279,22 +319,37 @@ function baselineStatsForRange(baselineData, startMD, endMD) {
 
 function fmtT(v) { return (v == null) ? '—' : `${Math.round(v)}°F`; }
 function fmtP(v) { return (v == null) ? '—' : `${v.toFixed(2)}"`; }
+function fmtGDD(v) { return (v == null) ? '—' : `${Math.round(v)}`; }
 
-function barRow(labelText, value, max, colorClass) {
+function barRow(labelText, value, max, colorClass, formatter) {
+  const fmt = formatter || fmtP;
   const safeValue = value == null ? 0 : value;
   const pct = max > 0 ? Math.min(100, (safeValue / max) * 100) : 0;
   return `<div class="bar-row">
     <span class="bar-label">${labelText}</span>
     <div class="bar-track"><div class="bar-fill ${colorClass}" style="width:${pct}%"></div></div>
-    <span class="bar-value">${fmtP(value)}</span>
+    <span class="bar-value">${fmt(value)}</span>
   </div>`;
 }
 
-function renderPeriodBlock(title, sublabel, current, baseline) {
+function renderPeriodBlock(title, sublabel, current, baseline, showGDD) {
   const maxBar = Math.max(current.sumPrecip || 0, baseline.avgPrecip || 0, 0.01);
   const pct = (baseline.avgPrecip && baseline.avgPrecip > 0) ? (current.sumPrecip / baseline.avgPrecip) * 100 : null;
   const pctClass = pct == null ? '' : (pct >= 100 ? 'wet' : 'dry');
   const pctText = pct == null ? '' : `<p class="pct ${pctClass}">${pct.toFixed(0)}% of normal</p>`;
+
+  let gddHtml = '';
+  if (showGDD) {
+    const maxGDD = Math.max(current.gddSum || 0, baseline.avgGDD || 0, 1);
+    const gddPct = (baseline.avgGDD && baseline.avgGDD > 0) ? (current.gddSum / baseline.avgGDD) * 100 : null;
+    const gddPctClass = gddPct == null ? '' : (gddPct >= 100 ? 'wet' : 'dry');
+    const gddPctText = gddPct == null ? '' : `<p class="pct ${gddPctClass}">${gddPct.toFixed(0)}% of normal</p>`;
+    gddHtml = `
+    <p class="subhead">Growing degree days (base ${GDD_BASE}°F)</p>
+    ${barRow('Actual', current.gddSum, maxGDD, 'actual', fmtGDD)}
+    ${barRow(`${BASELINE_START}–${BASELINE_END} avg`, baseline.avgGDD, maxGDD, 'normal', fmtGDD)}
+    ${gddPctText}`;
+  }
 
   return `
   <div class="period">
@@ -309,6 +364,7 @@ function renderPeriodBlock(title, sublabel, current, baseline) {
       <tr><td>Low</td><td>${fmtT(current.avgLow)}</td><td>${fmtT(baseline.avgLow)}</td></tr>
       <tr><td>Mean</td><td>${fmtT(current.avgMean)}</td><td>${fmtT(baseline.avgMean)}</td></tr>
     </table>
+    ${gddHtml}
   </div>`;
 }
 
@@ -378,13 +434,14 @@ async function init() {
         baselineStatsForRange(baselineData, monthDay(lastMonthNum, 1), monthDay(lastMonthNum, 31))
       ));
 
-      // Season-to-date
+      // Season-to-date (includes growing degree days, accumulated from the season start date)
       if (seasonActive) {
         blocks.push(renderPeriodBlock(
           'Season-to-date',
           `${seasonStartLabel} – ${todayLabel}`,
           currentStatsForDateRange(currentData, seasonStart, today),
-          baselineStatsForRange(baselineData, monthDay(SEASON_START_MONTH, 1), monthDay(month, day))
+          baselineStatsForRange(baselineData, monthDay(SEASON_START_MONTH, 1), monthDay(month, day)),
+          true
         ));
       } else {
         blocks.push(`<div class="period"><h4>Season-to-date</h4><p class="note">Season tracking starts ${seasonStartLabel}.</p></div>`);
