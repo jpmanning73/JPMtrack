@@ -81,6 +81,12 @@
     padding-top: 10px;
     border-top: 1px dashed var(--border);
   }
+  .gdd-chart { width: 100%; height: 110px; display: block; }
+  .gdd-legend { display: flex; gap: 16px; margin: 6px 0 4px; font-size: 0.78rem; color: var(--muted); }
+  .gdd-legend .legend-item { display: flex; align-items: center; gap: 5px; }
+  .gdd-legend .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .gdd-legend .swatch.actual { background: var(--actual); }
+  .gdd-legend .swatch.normal { background: var(--normal); }
   .bar-row { display: grid; grid-template-columns: 92px 1fr 64px; align-items: center; gap: 10px; margin-bottom: 8px; }
   .bar-label { font-size: 0.85rem; color: var(--muted); }
   .bar-track { background: #eef2f7; border-radius: 6px; height: 14px; overflow: hidden; }
@@ -162,6 +168,9 @@ const SEASON_START_MONTH = 4; // April — change this to shift what "season-to-
 // at GDD_BASE before averaging, per the standard Modified GDD method.
 const GDD_BASE = 50;
 const GDD_CAP_HIGH = 86;
+
+const BASELINE_YEARS = [];
+for (let y = BASELINE_START; y <= BASELINE_END; y++) BASELINE_YEARS.push(y);
 
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
@@ -317,6 +326,48 @@ function baselineStatsForRange(baselineData, startMD, endMD) {
   };
 }
 
+function buildDateIndex(dailyTimes) {
+  const map = {};
+  dailyTimes.forEach((t, i) => { map[t] = i; });
+  return map;
+}
+
+// Cumulative daily GDD for `numDays` starting at `startDate`, using whatever daily
+// data is available at each date (0 contribution for missing/out-of-range days).
+function cumulativeGDDSeries(dailyData, indexMap, startDate, numDays) {
+  const series = [];
+  let cum = 0;
+  for (let i = 0; i < numDays; i++) {
+    const d = new Date(startDate);
+    d.setDate(d.getDate() + i);
+    const idx = indexMap[ymd(d)];
+    let g = 0;
+    if (idx != null) {
+      const val = dailyGDD(dailyData.temperature_2m_max[idx], dailyData.temperature_2m_min[idx], GDD_BASE, GDD_CAP_HIGH);
+      if (val != null) g = val;
+    }
+    cum += g;
+    series.push(cum);
+  }
+  return series;
+}
+
+// Average cumulative GDD series across all baseline years, aligned by day-offset from
+// the season start (e.g. offset 0 = Apr 1 in every baseline year).
+function baselineCumulativeGDDSeries(baselineData, seasonMonth, numDays) {
+  const indexMap = buildDateIndex(baselineData.daily.time);
+  const perYear = BASELINE_YEARS.map(y => {
+    const start = new Date(y, seasonMonth - 1, 1);
+    return cumulativeGDDSeries(baselineData.daily, indexMap, start, numDays);
+  });
+  const avgSeries = [];
+  for (let i = 0; i < numDays; i++) {
+    const vals = perYear.map(s => s[i]);
+    avgSeries.push(vals.reduce((a, b) => a + b, 0) / vals.length);
+  }
+  return avgSeries;
+}
+
 function fmtT(v) { return (v == null) ? '—' : `${Math.round(v)}°F`; }
 function fmtP(v) { return (v == null) ? '—' : `${v.toFixed(2)}"`; }
 function fmtGDD(v) { return (v == null) ? '—' : `${Math.round(v)}`; }
@@ -332,22 +383,49 @@ function barRow(labelText, value, max, colorClass, formatter) {
   </div>`;
 }
 
-function renderPeriodBlock(title, sublabel, current, baseline, showGDD) {
+function renderGDDChart(actualSeries, normalSeries, startLabel, endLabel) {
+  const width = 320, height = 110;
+  const padL = 2, padR = 2, padT = 8, padB = 16;
+  const innerW = width - padL - padR;
+  const innerH = height - padT - padB;
+  const n = actualSeries.length;
+  const maxVal = Math.max(...actualSeries, ...normalSeries, 1) * 1.08;
+  const xStep = n > 1 ? innerW / (n - 1) : 0;
+  const xAt = i => padL + i * xStep;
+  const yAt = v => padT + innerH - (v / maxVal) * innerH;
+  const toPoints = series => series.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+
+  return `
+  <svg viewBox="0 0 ${width} ${height}" class="gdd-chart" role="img" aria-label="Cumulative growing degree days: this year vs. historical average">
+    <line x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}" style="stroke:var(--border);stroke-width:1" />
+    <polyline points="${toPoints(normalSeries)}" style="fill:none;stroke:var(--normal);stroke-width:2;stroke-dasharray:4,3" />
+    <polyline points="${toPoints(actualSeries)}" style="fill:none;stroke:var(--actual);stroke-width:2" />
+    <text x="${padL}" y="${height - 3}" style="font-size:8px;fill:var(--muted)">${startLabel}</text>
+    <text x="${width - padR}" y="${height - 3}" text-anchor="end" style="font-size:8px;fill:var(--muted)">${endLabel}</text>
+  </svg>`;
+}
+
+function renderPeriodBlock(title, sublabel, current, baseline, gddSeries) {
   const maxBar = Math.max(current.sumPrecip || 0, baseline.avgPrecip || 0, 0.01);
   const pct = (baseline.avgPrecip && baseline.avgPrecip > 0) ? (current.sumPrecip / baseline.avgPrecip) * 100 : null;
   const pctClass = pct == null ? '' : (pct >= 100 ? 'wet' : 'dry');
   const pctText = pct == null ? '' : `<p class="pct ${pctClass}">${pct.toFixed(0)}% of normal</p>`;
 
   let gddHtml = '';
-  if (showGDD) {
-    const maxGDD = Math.max(current.gddSum || 0, baseline.avgGDD || 0, 1);
-    const gddPct = (baseline.avgGDD && baseline.avgGDD > 0) ? (current.gddSum / baseline.avgGDD) * 100 : null;
+  if (gddSeries) {
+    const { actualSeries, normalSeries, startLabel, endLabel } = gddSeries;
+    const actualEnd = actualSeries[actualSeries.length - 1];
+    const normalEnd = normalSeries[normalSeries.length - 1];
+    const gddPct = (normalEnd && normalEnd > 0) ? (actualEnd / normalEnd) * 100 : null;
     const gddPctClass = gddPct == null ? '' : (gddPct >= 100 ? 'wet' : 'dry');
     const gddPctText = gddPct == null ? '' : `<p class="pct ${gddPctClass}">${gddPct.toFixed(0)}% of normal</p>`;
     gddHtml = `
-    <p class="subhead">Growing degree days (base ${GDD_BASE}°F)</p>
-    ${barRow('Actual', current.gddSum, maxGDD, 'actual', fmtGDD)}
-    ${barRow(`${BASELINE_START}–${BASELINE_END} avg`, baseline.avgGDD, maxGDD, 'normal', fmtGDD)}
+    <p class="subhead">Growing degree days (base ${GDD_BASE}°F), cumulative</p>
+    ${renderGDDChart(actualSeries, normalSeries, startLabel, endLabel)}
+    <div class="gdd-legend">
+      <span class="legend-item"><span class="swatch actual"></span>This year: ${fmtGDD(actualEnd)}</span>
+      <span class="legend-item"><span class="swatch normal"></span>Normal: ${fmtGDD(normalEnd)}</span>
+    </div>
     ${gddPctText}`;
   }
 
@@ -434,14 +512,22 @@ async function init() {
         baselineStatsForRange(baselineData, monthDay(lastMonthNum, 1), monthDay(lastMonthNum, 31))
       ));
 
-      // Season-to-date (includes growing degree days, accumulated from the season start date)
+      // Season-to-date (includes a cumulative growing degree days chart from the season start date)
       if (seasonActive) {
+        const numSeasonDays = Math.round((today - seasonStart) / 86400000) + 1;
+        const currentIndexMap = buildDateIndex(currentData.daily.time);
+        const gddSeries = {
+          actualSeries: cumulativeGDDSeries(currentData.daily, currentIndexMap, seasonStart, numSeasonDays),
+          normalSeries: baselineCumulativeGDDSeries(baselineData, SEASON_START_MONTH, numSeasonDays),
+          startLabel: seasonStartLabel,
+          endLabel: todayLabel
+        };
         blocks.push(renderPeriodBlock(
           'Season-to-date',
           `${seasonStartLabel} – ${todayLabel}`,
           currentStatsForDateRange(currentData, seasonStart, today),
           baselineStatsForRange(baselineData, monthDay(SEASON_START_MONTH, 1), monthDay(month, day)),
-          true
+          gddSeries
         ));
       } else {
         blocks.push(`<div class="period"><h4>Season-to-date</h4><p class="note">Season tracking starts ${seasonStartLabel}.</p></div>`);
