@@ -138,17 +138,26 @@ const LOCATIONS = [
   { label: "Ferris Farm", lat: 43.277357, lon: -75.124231 },
   { label: "4450 NY23", lat: 42.54448930196428, lon: -75.5362117003631 },
   { label: "McDonough", lat: 42.496863, lon: -75.759613 },
-   { label: "North Norwich", lat: 42.606953, lon: -75.425611 }, 
-   {label: "DBL", lat: 42.553872, lon: -75.398878}
-
+  { label: "North Norwich", lat: 42.606953, lon: -75.425611 },
+  { label: "DBL", lat: 42.553872, lon: -75.398878 }
 ];
 
 const BASELINE_START = 1991;
 const BASELINE_END = 2020;
 const SEASON_START_MONTH = 4; // April — change this to shift what "season-to-date" means
 
-async function fetchJSON(url) {
+function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+// Retries on HTTP 429 (rate limited) with backoff, since Open-Meteo's free tier
+// can briefly throttle bursts of requests (e.g. reloading the page repeatedly).
+async function fetchJSON(url, attempt = 0) {
   const res = await fetch(url);
+  if (res.status === 429 && attempt < 6) {
+    const retryAfter = Number(res.headers.get('Retry-After'));
+    const delay = retryAfter > 0 ? retryAfter * 1000 : Math.min(1500 * Math.pow(2, attempt), 20000);
+    await wait(delay);
+    return fetchJSON(url, attempt + 1);
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -341,13 +350,14 @@ async function init() {
   const cardsEl = document.getElementById('cards');
   cardsEl.innerHTML = LOCATIONS.map(() => `<div class="card loading">Loading…</div>`).join('');
 
-  await Promise.all(LOCATIONS.map(async (loc, idx) => {
+  // Locations are loaded one at a time (not all in parallel) so we don't fire a burst of
+  // requests that trips Open-Meteo's free-tier rate limit as more locations are added.
+  for (let idx = 0; idx < LOCATIONS.length; idx++) {
+    const loc = LOCATIONS[idx];
     try {
-      const [label, baselineData, currentData] = await Promise.all([
-        loc.label ? Promise.resolve(loc.label) : reverseGeocode(loc.lat, loc.lon),
-        getBaseline(loc.lat, loc.lon),
-        getCurrentRange(loc.lat, loc.lon, ymd(fetchStart), ymd(today))
-      ]);
+      const label = loc.label ? loc.label : await reverseGeocode(loc.lat, loc.lon);
+      const baselineData = await getBaseline(loc.lat, loc.lon);
+      const currentData = await getCurrentRange(loc.lat, loc.lon, ymd(fetchStart), ymd(today));
       loc.label = label;
 
       const blocks = [];
@@ -384,7 +394,7 @@ async function init() {
     } catch (e) {
       cardsEl.children[idx].outerHTML = `<div class="card error"><h2>${loc.lat.toFixed(4)}, ${loc.lon.toFixed(4)}</h2><p>Could not load data: ${e.message}</p></div>`;
     }
-  }));
+  }
 }
 
 document.getElementById('refreshBtn').addEventListener('click', () => location.reload());
